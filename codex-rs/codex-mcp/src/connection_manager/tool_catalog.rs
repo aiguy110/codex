@@ -199,6 +199,16 @@ impl McpConnectionSet {
                 if !must_wait_for_startup {
                     let optional_startup_deadline = if view.connection.startup_is_dormant() {
                         tokio::time::Instant::now() + OPTIONAL_MCP_STARTUP_GRACE
+                    } else if let Some(configured) = view.startup_timeout {
+                        // A configured server whose tool catalog is not cached yet (a cold
+                        // `codex exec` run, or the first thread after a fresh app-server
+                        // launch) must be awaited long enough to actually start, or its
+                        // tools are silently dropped from the model tool list. When the
+                        // user set `startup_timeout_sec`, honor it here instead of the
+                        // fixed 1s grace, which slow local stdio servers routinely exceed
+                        // on a cold start. Per-server stability across repeated captures
+                        // is provided by the tool catalog cache context below.
+                        tokio::time::Instant::now() + configured.max(OPTIONAL_MCP_STARTUP_GRACE)
                     } else {
                         *self.optional_startup_deadline.get_or_init(|| {
                             tokio::time::Instant::now() + OPTIONAL_MCP_STARTUP_GRACE

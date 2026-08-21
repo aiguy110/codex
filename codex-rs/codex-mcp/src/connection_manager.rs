@@ -157,6 +157,9 @@ struct McpServerView {
     metadata: McpServerMetadata,
     tool_filter: ToolFilter,
     tool_timeout: Option<Duration>,
+    /// Explicitly configured startup timeout, if any. Bounds how long a cold,
+    /// uncached server may be awaited while building the model tool list.
+    startup_timeout: Option<Duration>,
     catalog_item_limit: usize,
 }
 
@@ -296,6 +299,9 @@ impl McpConnectionSet {
                     .tool_timeout_sec
                     .unwrap_or(DEFAULT_TOOL_TIMEOUT),
             );
+            // Only an explicitly configured startup timeout extends the cold-start
+            // wait when building the model tool list; unset means the default grace.
+            let configured_startup_timeout = configured_config.startup_timeout_sec;
             let resolved_environment =
                 runtime_context.resolve_server_environment(&server_name, &configured_config);
             // For built-in Codex Apps, `CODEX_CONNECTORS_TOKEN` is a debug
@@ -419,6 +425,7 @@ impl McpConnectionSet {
                             metadata,
                             tool_filter: configured_tool_filter,
                             tool_timeout: configured_tool_timeout,
+                            startup_timeout: configured_startup_timeout,
                             catalog_item_limit,
                         },
                     );
@@ -542,6 +549,7 @@ impl McpConnectionSet {
                     metadata,
                     tool_filter: configured_tool_filter,
                     tool_timeout: configured_tool_timeout,
+                    startup_timeout: configured_startup_timeout,
                     catalog_item_limit,
                 },
             );

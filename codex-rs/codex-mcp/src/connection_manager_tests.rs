@@ -132,9 +132,25 @@ impl McpConnectionSet {
                     tool_approval_modes: HashMap::new(),
                 },
                 tool_timeout: None,
+                startup_timeout: None,
                 catalog_item_limit: crate::pagination::MAX_MCP_CATALOG_ITEMS,
             },
         );
+    }
+
+    fn insert_test_client_with_startup_timeout(
+        &mut self,
+        name: impl Into<String>,
+        client: AsyncManagedClient,
+        startup_timeout: Option<Duration>,
+    ) {
+        let name = name.into();
+        self.insert_test_client(name.clone(), client);
+        // `insert_test_client` sets `startup_timeout: None`; override that here.
+        self.servers
+            .get_mut(&name)
+            .expect("test server exists")
+            .startup_timeout = startup_timeout;
     }
 
     fn test_client(&self, name: &str) -> &AsyncManagedClient {
@@ -2385,6 +2401,53 @@ async fn capture_binding_skips_pending_optional_servers_after_one_shared_startup
     assert!(binding.is_err(), "explicitly requested servers must wait");
 }
 
+#[tokio::test(start_paused = true)]
+async fn capture_binding_waits_for_cold_optional_server_up_to_configured_startup_timeout() {
+    // A configured startup timeout must extend the cold-start wait so a slow,
+    // uncached server (e.g. a local stdio server started by `codex exec`) is
+    // listed instead of being dropped after the fixed 1s grace.
+    let approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+    let permission_profile = Constrained::allow_any(PermissionProfile::default());
+    let mut manager = McpConnectionSet::new_uninitialized(
+        &approval_policy,
+        &permission_profile,
+        /*prefix_mcp_tool_names*/ true,
+    );
+
+    // Client becomes ready only after 3s of (paused) time: past the 1s grace,
+    // within the 20s configured startup timeout.
+    let managed = create_test_managed_client(vec![create_test_tool("slow", "echo")]).await;
+    let startup_complete = Arc::new(AtomicBool::new(false));
+    let startup_complete_for_client = Arc::clone(&startup_complete);
+    let client = async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        startup_complete_for_client.store(true, Ordering::Release);
+        Ok(managed)
+    }
+    .boxed()
+    .shared();
+    manager.insert_test_client_with_startup_timeout(
+        "slow",
+        AsyncManagedClient {
+            client,
+            is_codex_apps_mcp_server: false,
+            cached_server_info: None,
+            codex_apps_tools_cache_context: None,
+            tool_catalog_cache_context: None,
+            startup_complete,
+            startup_reconnect: None,
+            cancel_token: CancellationToken::new(),
+        },
+        Some(Duration::from_secs(20)),
+    );
+
+    let binding = capture_binding(&Arc::new(manager)).await;
+    assert!(
+        binding.prepare_call("slow", "echo").is_some(),
+        "a cold optional server must be awaited up to its configured startup timeout"
+    );
+}
+
 #[tokio::test]
 async fn stable_catalog_revision_ignores_terminal_optional_server_failures() {
     let approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
@@ -4077,6 +4140,7 @@ async fn manager_with_reusable_ready_server(
             metadata: McpServerMetadata::from(&server),
             tool_filter: ToolFilter::from_config(config),
             tool_timeout: Some(config.tool_timeout_sec.unwrap_or(DEFAULT_TOOL_TIMEOUT)),
+            startup_timeout: config.startup_timeout_sec,
             catalog_item_limit: crate::pagination::MAX_MCP_CATALOG_ITEMS,
         },
     );
@@ -4211,6 +4275,7 @@ async fn reconciliation_reuses_connection_without_relisting_regular_tools() -> a
             metadata: McpServerMetadata::from(&server),
             tool_filter: ToolFilter::from_config(&config),
             tool_timeout: Some(config.tool_timeout_sec.unwrap_or(DEFAULT_TOOL_TIMEOUT)),
+            startup_timeout: config.startup_timeout_sec,
             catalog_item_limit: crate::pagination::MAX_MCP_CATALOG_ITEMS,
         },
     );
